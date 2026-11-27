@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Кирпичики: 9 игр</title>
+<style>
+html,body{margin:0;padding:0;background:#fff;color:#000;font-family:Georgia,"Times New Roman",serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:rgba(0,0,0,0);-webkit-touch-callout:none}
+#board{position:absolute;border:3px solid #000;background:#fff}
+.cell{position:absolute;-webkit-box-sizing:border-box;box-sizing:border-box;border:1px solid #ccc;background:#fff}
+.c1{background:#000;border:2px solid #fff;outline:1px solid #000}
+.c2{background:#fff;border:4px solid #000}
+#panel{position:absolute}
+#panel .t{font-weight:bold;margin-bottom:.4em}
+#panel .r{margin:.15em 0}
+#nextbox{position:relative;border:2px solid #000;margin:.3em 0 .5em 0}
+#hint{margin-top:.4em;font-size:.8em;line-height:1.25}
+.btn{position:absolute;border:3px solid #000;background:#fff;text-align:center;font-weight:bold;-webkit-box-sizing:border-box;box-sizing:border-box}
+.round{border-radius:50%}
+.arr{position:absolute;width:0;height:0}
+#menu,#ov{position:absolute;background:#fff}
+#menu{left:0;top:0;right:0;bottom:0}
+#menu .title{text-align:center;font-weight:bold}
+.mi{position:relative;border:2px solid #000;margin:0 0 6px 0;padding:0 .6em;-webkit-box-sizing:border-box;box-sizing:border-box}
+.mi b{display:inline-block;width:1.6em}
+.mi .rec{position:absolute;right:.6em;font-size:.75em}
+.lv{text-align:center}
+.sb{display:inline-block;border:2px solid #000;width:2em;text-align:center;font-weight:bold;margin:0 .6em}
+#ov{border:4px solid #000;text-align:center;display:none}
+#ov .ob{display:block;border:3px solid #000;margin:.4em auto;padding:.25em 0;width:80%;font-weight:bold}
+</style>
+</head>
+<body>
+<div id="game" style="display:none">
+  <div id="board"></div>
+  <div id="panel">
+    <div class="t" id="gname"></div>
+    <div class="r">Очки: <b id="score">0</b></div>
+    <div class="r">Рекорд: <b id="hi">0</b></div>
+    <div class="r">Уровень: <b id="level">1</b></div>
+    <div class="r" id="livesrow">Жизни: <b id="lives">3</b></div>
+    <div id="nextwrap"><div class="r">Следующая:</div><div id="nextbox"></div></div>
+    <div id="hint"></div>
+  </div>
+  <div id="ctrl"></div>
+  <div id="ov"></div>
+</div>
+<div id="menu"></div>
+<script>
+// Кирпичики: 9 игр в духе карманной консоли, ES5 для браузера Kindle.
+var W = 10, H = 20;
+var grid = [], shown = [], cells = [];
+var nxt = [], nxtShown = [], nxtCells = [];
+var G = {};
+var ORDER = ['tetris', 'tetris2', 'snake', 'race', 'tanks', 'ark', 'shoot', 'frog', 'pong'];
+var LETTERS = 'ABCDEFGHI';
+var game = null, gameKey = null, timer = null, paused = false, over = false, scr = 'menu';
+var startLevel = 1;
+var info = {score: 0, level: 1, lives: 0, hi: 0};
+var lastInfo = '';
+var lastTouch = 0;
+
+function $(id) { return document.getElementById(id); }
+function zeros(n) { var a = []; for (var i = 0; i < n; i++) a.push(0); return a; }
+function rnd(n) { return Math.floor(Math.random() * n); }
+function setC(x, y, v) { if (x >= 0 && x < W && y >= 0 && y < H) grid[y * W + x] = v; }
+function getHi(k) { try { return parseInt(localStorage.getItem('kb_hi_' + k), 10) || 0; } catch (e) { return 0; } }
+function setHi(k, v) { try { localStorage.setItem('kb_hi_' + k, String(v)); } catch (e) {} }
+function addScore(n) { info.score += n; }
+function lvlUp() { if (info.level < 15) info.level++; }
+function loseLife() {
+  info.lives--;
+  if (info.lives <= 0) { info.lives = 0; gameOver(); return true; }
+  return false;
+}
+function P(a) {
+  var n = a.length, m = [];
+  for (var y = 0; y < n; y++) { var r = []; for (var x = 0; x < n; x++) r.push(a[y].charAt(x) === '1' ? 1 : 0); m.push(r); }
+  return m;
+}
+function rotM(m) {
+  var n = m.length, r = [];
+  for (var y = 0; y < n; y++) { var row = []; for (var x = 0; x < n; x++) row.push(m[n - 1 - x][y]); r.push(row); }
+  return r;
+}
+function drawM(m, px, py, v) {
+  for (var y = 0; y < m.length; y++) for (var x = 0; x < m.length; x++) if (m[y][x]) setC(px + x, py + y, v);
+}
+
+/* ---------- A, B: тетрис ---------- */
+var STD = [['0000', '1111', '0000', '0000'], ['11', '11'], ['010', '111', '000'], ['011', '110', '000'],
+  ['110', '011', '000'], ['100', '111', '000'], ['001', '111', '000']];
+var ODD = STD.concat([['1'], ['11', '00'], ['010', '111', '010'], ['101', '111', '000'], ['10', '11'],
+  ['000', '111', '000'], ['100', '100', '111']]);
+
+function makeTetris(name, shapes) {
+  var b, p, nx, lines;
+  function pick() { return P(shapes[rnd(shapes.length)]); }
+  function rowEmpty(r) { for (var i = 0; i < r.length; i++) if (r[i]) return false; return true; }
+  function fits(m, px, py) {
+    var n = m.length;
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) if (m[y][x]) {
+      var X = px + x, Y = py + y;
+      if (X < 0 || X >= W || Y >= H) return false;
+      if (Y >= 0 && b[Y * W + X]) return false;
+    }
+    return true;
+  }
+  function spawn() {
+    var m = nx; nx = pick();
+    var top = 0; while (top < m.length && rowEmpty(m[top])) top++;
+    p = {m: m, x: Math.floor((W - m.length) / 2), y: -top};
+    if (!fits(p.m, p.x, p.y)) gameOver();
+  }
+  function lock() {
+    var n = p.m.length, out = false, x, y;
+    for (y = 0; y < n; y++) for (x = 0; x < n; x++) if (p.m[y][x]) {
+      var Y = p.y + y;
+      if (Y < 0) out = true; else b[Y * W + p.x + x] = 1;
+    }
+    if (out) { gameOver(); return; }
+    var c = 0;
+    y = H - 1;
+    while (y >= 0) {
+      var full = true;
+      for (x = 0; x < W; x++) if (!b[y * W + x]) { full = false; break; }
+      if (full) {
+        c++;
+        for (var yy = y; yy > 0; yy--) for (x = 0; x < W; x++) b[yy * W + x] = b[(yy - 1) * W + x];
+        for (x = 0; x < W; x++) b[x] = 0;
+      } else y--;
+    }
+    if (c) {
+      addScore([0, 100, 300, 700, 1500][c > 4 ? 4 : c] * info.level);
+      lines += c;
+      var nl = startLevel + Math.floor(lines / 10);
+      if (nl > info.level) info.level = Math.min(nl, 15);
+    }
+    spawn();
+  }
+  return {
+    name: name, rot: 'Поворот',
+    hint: 'Круг: повернуть.<br>Вверх: бросить вниз.<br>Вниз: на клетку ниже.',
+    init: function () { b = zeros(W * H); lines = 0; nx = pick(); spawn(); },
+    speed: function () { return Math.max(150, 850 - (info.level - 1) * 70); },
+    tick: function () { if (fits(p.m, p.x, p.y + 1)) p.y++; else lock(); },
+    input: function (a) {
+      if (a === 'left') { if (fits(p.m, p.x - 1, p.y)) p.x--; }
+      else if (a === 'right') { if (fits(p.m, p.x + 1, p.y)) p.x++; }
+      else if (a === 'down') { if (fits(p.m, p.x, p.y + 1)) p.y++; else lock(); }
+      else if (a === 'up') { var d = 0; while (fits(p.m, p.x, p.y + 1)) { p.y++; d++; } addScore(d); lock(); }
+      else if (a === 'rot') {
+        var r = rotM(p.m), k = [0, -1, 1, -2, 2];
+        for (var i = 0; i < k.length; i++) if (fits(r, p.x + k[i], p.y)) { p.m = r; p.x += k[i]; break; }
+      }
+    },
+    draw: function () {
+      for (var i = 0; i < W * H; i++) grid[i] = b[i];
+      if (p) drawM(p.m, p.x, p.y, 1);
+    },
+    next: function () { return nx; },
+    dbg: function () { return {b: b, p: p, fits: fits}; }
+  };
+}
+G.tetris = makeTetris('Тетрис', STD);
+G.tetris2 = makeTetris('Тетрис+', ODD);
+
+/* ---------- C: змейка ---------- */
+G.snake = {
+  name: 'Змейка', rot: '', lives: 3,
+  hint: 'Стрелки: куда ползти.<br>Ешь точки, не врезайся в стены и в хвост.',
+  init: function () { this.eaten = 0; this.reset(); },
+  reset: function () { this.s = [[4, 12], [4, 13], [4, 14]]; this.d = [0, -1]; this.nd = [0, -1]; this.food(); },
+  on: function (x, y) {
+    for (var i = 0; i < this.s.length; i++) if (this.s[i][0] === x && this.s[i][1] === y) return true;
+    return false;
+  },
+  food: function () {
+    var e = [];
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) if (!this.on(x, y)) e.push([x, y]);
+    this.f = e.length ? e[rnd(e.length)] : null;
+  },
+  speed: function () { return Math.max(150, 520 - (info.level - 1) * 45); },
+  tick: function () {
+    this.d = this.nd;
+    var h = this.s[0], x = h[0] + this.d[0], y = h[1] + this.d[1];
+    var eat = this.f && x === this.f[0] && y === this.f[1];
+    var tail = this.s[this.s.length - 1];
+    var self = this.on(x, y) && !(!eat && x === tail[0] && y === tail[1]);
+    if (x < 0 || x >= W || y < 0 || y >= H || self) { if (!loseLife()) this.reset(); return; }
+    this.s.unshift([x, y]);
+    if (eat) {
+      addScore(10 * info.level); this.eaten++;
+      if (this.eaten % 5 === 0) lvlUp();
+      this.food();
+    } else this.s.pop();
+  },
+  input: function (a) {
+    var m = {up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0]}[a];
+    if (!m) return;
+    if (m[0] === -this.d[0] && m[1] === -this.d[1]) return;
+    this.nd = m;
+  },
+  draw: function () {
+    for (var i = 0; i < this.s.length; i++) setC(this.s[i][0], this.s[i][1], 1);
+    if (this.f) setC(this.f[0], this.f[1], 2);
+  }
+};
+
+/* ---------- D: гонки ---------- */
+var CAR = [[1, 0], [0, 1], [1, 1], [2, 1], [1, 2], [0, 3], [2, 3]];
+var LX = [2, 5];
+function drawCar(x, y) { for (var i = 0; i < CAR.length; i++) setC(x + CAR[i][0], y + CAR[i][1], 1); }
+G.race = {
+  name: 'Гонки', rot: '', lives: 3,
+  hint: 'Влево и вправо: сменить полосу.<br>Объезжай встречные машины.',
+  init: function () { this.lane = 0; this.en = []; this.off = 0; this.passed = 0; },
+  speed: function () { return Math.max(110, 430 - (info.level - 1) * 35); },
+  crash: function () {
+    for (var i = 0; i < this.en.length; i++) {
+      var e = this.en[i];
+      if (e.l === this.lane && e.y + 3 >= 16 && e.y <= 19) return true;
+    }
+    return false;
+  },
+  tick: function () {
+    var i;
+    this.off = (this.off + 1) % 4;
+    for (i = this.en.length - 1; i >= 0; i--) {
+      this.en[i].y++;
+      if (this.en[i].y >= H) {
+        this.en.splice(i, 1); addScore(10 * info.level); this.passed++;
+        if (this.passed % 12 === 0) lvlUp();
+      }
+    }
+    var minY = 99;
+    for (i = 0; i < this.en.length; i++) if (this.en[i].y < minY) minY = this.en[i].y;
+    if (minY >= 7 + rnd(4)) this.en.push({l: rnd(2), y: -4});
+    if (this.crash()) { if (!loseLife()) this.en = []; }
+  },
+  input: function (a) {
+    if (a === 'left') this.lane = 0; else if (a === 'right') this.lane = 1; else return;
+    if (this.crash()) { if (!loseLife()) this.en = []; }
+  },
+  draw: function () {
+    for (var y = 0; y < H; y++) if (((y - this.off) % 4 + 4) % 4 !== 3) { setC(0, y, 1); setC(W - 1, y, 1); }
+    drawCar(LX[this.lane], 16);
+    for (var i = 0; i < this.en.length; i++) drawCar(LX[this.en[i].l], this.en[i].y);
+  }
+};
+
+/* ---------- E: танки ---------- */
+var TS = [P(['010', '111', '101'])];
+TS.push(rotM(TS[0])); TS.push(rotM(TS[1])); TS.push(rotM(TS[2]));
+var DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+G.tanks = {
+  name: 'Танки', rot: 'Огонь', lives: 3,
+  hint: 'Стрелки: ехать.<br>Круг: выстрел.<br>Подбей вражеские танки.',
+  init: function () { this.p = {x: 4, y: 18, d: 0}; this.en = []; this.bu = []; this.k = 0; this.t = 0; },
+  free: function (x, y, self) {
+    if (x < 1 || x > W - 2 || y < 1 || y > H - 2) return false;
+    var all = this.en.concat([this.p]);
+    for (var i = 0; i < all.length; i++) {
+      var o = all[i];
+      if (o === self) continue;
+      if (Math.abs(o.x - x) < 3 && Math.abs(o.y - y) < 3) return false;
+    }
+    return true;
+  },
+  fire: function (t, own) {
+    var n = 0, i;
+    for (i = 0; i < this.bu.length; i++) if (this.bu[i].o === own) n++;
+    if ((own === 0 && n >= 2) || (own === 1 && n >= 3)) return;
+    this.bu.push({x: t.x + DX[t.d] * 2, y: t.y + DY[t.d] * 2, dx: DX[t.d], dy: DY[t.d], o: own});
+  },
+  hits: function () {
+    var b = this.bu, i, j, pdead = false;
+    for (i = 0; i < b.length; i++) if (b[i].x < 0 || b[i].x >= W || b[i].y < 0 || b[i].y >= H) b[i].dead = 1;
+    for (i = 0; i < b.length; i++) for (j = i + 1; j < b.length; j++) {
+      var p1 = b[i], p2 = b[j];
+      if (p1.dead || p2.dead || p1.o === p2.o) continue;
+      var meet = (p1.x === p2.x && p1.y === p2.y) ||
+        (p1.dx === -p2.dx && p1.dy === -p2.dy && Math.abs(p1.x - p2.x) + Math.abs(p1.y - p2.y) === 1 &&
+         (p1.x + p1.dx === p2.x || p1.x - p1.dx === p2.x) && (p1.y + p1.dy === p2.y || p1.y - p1.dy === p2.y));
+      if (meet) { p1.dead = 1; p2.dead = 1; }
+    }
+    for (i = 0; i < b.length; i++) {
+      var u = b[i];
+      if (u.dead) continue;
+      if (u.o === 0) {
+        for (j = 0; j < this.en.length; j++) {
+          var e = this.en[j];
+          if (!e.dead && Math.abs(e.x - u.x) <= 1 && Math.abs(e.y - u.y) <= 1) {
+            e.dead = 1; u.dead = 1; addScore(100 * info.level); this.k++;
+            if (this.k % 6 === 0) lvlUp();
+            break;
+          }
+        }
+      } else if (Math.abs(this.p.x - u.x) <= 1 && Math.abs(this.p.y - u.y) <= 1) { u.dead = 1; pdead = true; }
+    }
+    var nb = [], ne = [];
+    for (i = 0; i < b.length; i++) if (!b[i].dead) nb.push(b[i]);
+    for (i = 0; i < this.en.length; i++) if (!this.en[i].dead) ne.push(this.en[i]);
+    this.bu = nb; this.en = ne;
+    if (pdead) { this.die(); return true; }
+    return false;
+  },
+  die: function () {
+    this.bu = [];
+    if (!loseLife()) {
+      this.p = {x: 4, y: 18, d: 0};
+      var ne = [];
+      for (var i = 0; i < this.en.length; i++) if (this.en[i].y < 13) ne.push(this.en[i]);
+      this.en = ne;
+    }
+  },
+  speed: function () { return Math.max(150, 330 - (info.level - 1) * 20); },
+  tick: function () {
+    var i, s;
+    this.t++;
+    for (s = 0; s < 2; s++) {
+      for (i = 0; i < this.bu.length; i++) { this.bu[i].x += this.bu[i].dx; this.bu[i].y += this.bu[i].dy; }
+      if (this.hits()) return;
+    }
+    if (this.t % 2 === 0) {
+      for (i = 0; i < this.en.length; i++) {
+        var e = this.en[i], p = this.p;
+        if (Math.random() < 0.25) {
+          if (Math.random() < 0.5) {
+            var ddx = p.x - e.x, ddy = p.y - e.y;
+            if (Math.abs(ddx) > Math.abs(ddy)) e.d = ddx > 0 ? 1 : 3; else e.d = ddy > 0 ? 2 : 0;
+          } else e.d = rnd(4);
+        }
+        var nx = e.x + DX[e.d], ny = e.y + DY[e.d];
+        if (this.free(nx, ny, e)) { e.x = nx; e.y = ny; } else e.d = rnd(4);
+        var aligned = (Math.abs(e.x - p.x) <= 1 && ((e.d === 2 && p.y > e.y) || (e.d === 0 && p.y < e.y))) ||
+          (Math.abs(e.y - p.y) <= 1 && ((e.d === 1 && p.x > e.x) || (e.d === 3 && p.x < e.x)));
+        if (Math.random() < (aligned ? 0.3 : 0.04)) this.fire(e, 1);
+      }
+      if (this.hits()) return;
+    }
+    var want = Math.min(2 + Math.floor((info.level - 1) / 2), 4);
+    if (this.en.length < want && this.t % 4 === 0) {
+      var sp = [[1, 1], [8, 1], [4, 1], [6, 1]], c = sp[rnd(sp.length)];
+      if (this.free(c[0], c[1], null)) this.en.push({x: c[0], y: c[1], d: 2});
+    }
+  },
+  input: function (a) {
+    if (a === 'rot') { this.fire(this.p, 0); this.hits(); return; }
+    var m = {up: 0, right: 1, down: 2, left: 3}[a];
+    if (m === undefined) return;
+    this.p.d = m;
+    var nx = this.p.x + DX[m], ny = this.p.y + DY[m];
+    if (this.free(nx, ny, this.p)) { this.p.x = nx; this.p.y = ny; }
+    this.hits();
+  },
+  draw: function () {
+    drawM(TS[this.p.d], this.p.x - 1, this.p.y - 1, 1);
+    for (var i = 0; i < this.en.length; i++) drawM(TS[this.en[i].d], this.en[i].x - 1, this.en[i].y - 1, 1);
+    for (i = 0; i < this.bu.length; i++) setC(this.bu[i].x, this.bu[i].y, 2);
+  }
+};
+
+/* ---------- F: арканоид ---------- */
+G.ark = {
+  name: 'Арканоид', rot: '', lives: 3,
+  hint: 'Влево и вправо: ракетка.<br>Отбивай мяч и разбей все кирпичи.',
+  init: function () { this.px = 3; this.fill(); this.serve(); },
+  fill: function () {
+    this.k = zeros(W * H);
+    var rows = 4 + (info.level - 1) % 3, pat = (info.level - 1) % 3;
+    for (var y = 1; y < 1 + rows; y++) for (var x = 0; x < W; x++) {
+      var on = 1;
+      if (pat === 1) on = (x + y) % 2;
+      else if (pat === 2) on = (x >= y - 1 && x <= W - y) ? 1 : 0;
+      this.k[y * W + x] = on;
+    }
+  },
+  serve: function () { this.bx = this.px + 1; this.by = 18; this.dx = rnd(2) ? 1 : -1; this.dy = -1; },
+  br: function (x, y) { return x >= 0 && x < W && y >= 0 && y < H && this.k[y * W + x]; },
+  kill: function (x, y) { this.k[y * W + x] = 0; addScore(10 * info.level); },
+  left: function () { for (var i = 0; i < W * H; i++) if (this.k[i]) return true; return false; },
+  speed: function () { return Math.max(130, 330 - (info.level - 1) * 25); },
+  tick: function () {
+    var nx = this.bx + this.dx, ny = this.by + this.dy;
+    if (nx < 0 || nx >= W) { this.dx = -this.dx; nx = this.bx + this.dx; }
+    if (ny < 0) { this.dy = 1; ny = this.by + 1; nx = this.bx; }
+    if (this.dy === 1 && this.by === H - 2 &&
+        ((nx >= this.px && nx <= this.px + 2) || (this.bx >= this.px && this.bx <= this.px + 2))) {
+      var hp = this.bx - this.px;
+      this.dy = -1;
+      var rr = Math.random();
+      if (hp <= 0) this.dx = -1; else if (hp >= 2) this.dx = 1;
+      else this.dx = rr < 0.25 ? 0 : (rr < 0.62 ? -1 : 1);
+      ny = this.by - 1; nx = this.bx + this.dx;
+      if (nx < 0 || nx >= W) { this.dx = -this.dx; nx = this.bx + this.dx; }
+    }
+    if (ny > H - 1) { if (!loseLife()) this.serve(); return; }
+    var hit = false;
+    if (this.br(nx, this.by)) { this.kill(nx, this.by); this.dx = -this.dx; hit = true; }
+    if (this.br(this.bx, ny)) { this.kill(this.bx, ny); this.dy = -this.dy; hit = true; }
+    if (!hit && this.dx !== 0 && this.br(nx, ny)) { this.kill(nx, ny); this.dx = -this.dx; this.dy = -this.dy; hit = true; }
+    if (hit) {
+      if (!this.left()) { lvlUp(); this.fill(); this.serve(); }
+      return;
+    }
+    this.bx = nx; this.by = ny;
+  },
+  input: function (a) {
+    if (a === 'left' && this.px > 0) this.px--;
+    else if (a === 'right' && this.px < W - 3) this.px++;
+  },
+  draw: function () {
+    for (var i = 0; i < W * H; i++) if (this.k[i]) grid[i] = 1;
+    for (var x = 0; x < 3; x++) setC(this.px + x, H - 1, 1);
+    setC(this.bx, this.by, 2);
+  }
+};
+
+/* ---------- G: стрелялка ---------- */
+G.shoot = {
+  name: 'Стрелялка', rot: 'Огонь',
+  hint: 'Круг: сбить кирпич.<br>Вверх: достроить кирпич, полный ряд исчезнет.<br>Не дай стене дойти до пушки.',
+  init: function () { this.w = zeros(W * H); this.gx = 4; for (var i = 0; i < 3; i++) this.push(); },
+  push: function () {
+    var w = this.w, x, y, gaps = 0;
+    for (y = H - 1; y > 0; y--) for (x = 0; x < W; x++) w[y * W + x] = w[(y - 1) * W + x];
+    for (x = 0; x < W; x++) { w[x] = Math.random() < 0.7 ? 1 : 0; if (!w[x]) gaps++; }
+    if (!gaps) w[rnd(W)] = 0;
+  },
+  low: function () {
+    for (var y = H - 1; y >= 0; y--) for (var x = 0; x < W; x++) if (this.w[y * W + x]) return y;
+    return -1;
+  },
+  lvl: function () {
+    var nl = startLevel + Math.floor(info.score / 500);
+    if (nl > info.level) info.level = Math.min(nl, 15);
+  },
+  speed: function () { return Math.max(900, 4000 - (info.level - 1) * 350); },
+  tick: function () { this.push(); if (this.low() >= 17) gameOver(); },
+  input: function (a) {
+    var w = this.w, x = this.gx, y, i;
+    if (a === 'left') { if (this.gx > 1) this.gx--; }
+    else if (a === 'right') { if (this.gx < W - 2) this.gx++; }
+    else if (a === 'rot') {
+      for (y = 16; y >= 0; y--) if (w[y * W + x]) { w[y * W + x] = 0; addScore(5 * info.level); break; }
+      this.lvl();
+    } else if (a === 'up') {
+      var yb = -1;
+      for (y = 16; y >= 0; y--) if (w[y * W + x]) { yb = y; break; }
+      var t = yb + 1;
+      if (t > 16) return;
+      w[t * W + x] = 1;
+      var full = true;
+      for (i = 0; i < W; i++) if (!w[t * W + i]) { full = false; break; }
+      if (full) {
+        for (y = t; y < H - 1; y++) for (i = 0; i < W; i++) w[y * W + i] = w[(y + 1) * W + i];
+        for (i = 0; i < W; i++) w[(H - 1) * W + i] = 0;
+        addScore(50 * info.level);
+      }
+      this.lvl();
+      if (this.low() >= 17) gameOver();
+    }
+  },
+  draw: function () {
+    for (var i = 0; i < W * H; i++) if (this.w[i]) grid[i] = 1;
+    setC(this.gx, H - 2, 1);
+    setC(this.gx - 1, H - 1, 1); setC(this.gx, H - 1, 1); setC(this.gx + 1, H - 1, 1);
+  }
+};
+
+/* ---------- H: переправа ---------- */
+G.frog = {
+  name: 'Переправа', rot: '', lives: 3,
+  hint: 'Стрелки: шаг.<br>Перейди все полосы и дойди до верха.',
+  mk: function () {
+    var r = zeros(W), x = rnd(3);
+    while (x < W) {
+      var len = 1 + rnd(2);
+      for (var i = 0; i < len && x + i < W; i++) r[x + i] = 1;
+      x += len + 3 + rnd(2);
+    }
+    return r;
+  },
+  init: function () {
+    this.ln = [];
+    var ys = [2, 4, 6, 8, 11, 13, 15, 17];
+    for (var i = 0; i < ys.length; i++) this.ln.push({y: ys[i], r: this.mk(), d: i % 2 ? 1 : -1, ev: 1 + rnd(3), t: 0});
+    this.home();
+  },
+  home: function () { this.fx = 4; this.fy = H - 1; },
+  hit: function () {
+    for (var i = 0; i < this.ln.length; i++) { var l = this.ln[i]; if (l.y === this.fy && l.r[this.fx]) return true; }
+    return false;
+  },
+  die: function () { if (!loseLife()) this.home(); },
+  speed: function () { return Math.max(160, 520 - (info.level - 1) * 40); },
+  tick: function () {
+    for (var i = 0; i < this.ln.length; i++) {
+      var l = this.ln[i];
+      if (++l.t < l.ev) continue;
+      l.t = 0;
+      if (l.d > 0) l.r.unshift(l.r.pop()); else l.r.push(l.r.shift());
+    }
+    if (this.hit()) this.die();
+  },
+  input: function (a) {
+    if (a === 'up') this.fy--;
+    else if (a === 'down') { if (this.fy < H - 1) this.fy++; }
+    else if (a === 'left') { if (this.fx > 0) this.fx--; }
+    else if (a === 'right') { if (this.fx < W - 1) this.fx++; }
+    else return;
+    if (this.fy <= 0) { addScore(100 * info.level); lvlUp(); this.home(); return; }
+    if (this.hit()) this.die();
+  },
+  draw: function () {
+    for (var i = 0; i < this.ln.length; i++) {
+      var l = this.ln[i];
+      for (var x = 0; x < W; x++) if (l.r[x]) setC(x, l.y, 1);
+    }
+    for (x = 0; x < W; x += 2) setC(x, 0, 2);
+    setC(this.fx, this.fy, 2);
+  }
+};
+
+/* ---------- I: пинг-понг ---------- */
+G.pong = {
+  name: 'Пинг-понг', rot: '', lives: 3,
+  hint: 'Влево и вправо: ракетка внизу.<br>Отбивай мяч. Очко, если соперник промахнётся.',
+  init: function () { this.pp = 3; this.cp = 3; this.pts = 0; this.serve(); },
+  serve: function () { this.bx = 4 + rnd(2); this.by = 9; this.dx = rnd(2) ? 1 : -1; this.dy = rnd(2) ? 1 : -1; },
+  pad: function (p, nx) { return (nx >= p && nx <= p + 2) || (this.bx >= p && this.bx <= p + 2); },
+  edge: function (p) { var h = this.bx - p; if (h <= 0) this.dx = -1; else if (h >= 2) this.dx = 1; },
+  wall: function () { var nx = this.bx + this.dx; if (nx < 0 || nx >= W) { this.dx = -this.dx; nx = this.bx + this.dx; } return nx; },
+  speed: function () { return Math.max(140, 340 - (info.level - 1) * 25); },
+  tick: function () {
+    if (Math.random() < Math.min(0.9, 0.55 + info.level * 0.04)) {
+      var tg = this.bx - 1;
+      if (this.cp < tg) this.cp++; else if (this.cp > tg) this.cp--;
+      if (this.cp < 0) this.cp = 0; if (this.cp > W - 3) this.cp = W - 3;
+    }
+    var nx = this.wall();
+    if (this.dy === 1 && this.by === H - 2 && this.pad(this.pp, nx)) { this.dy = -1; this.edge(this.pp); nx = this.wall(); }
+    else if (this.dy === -1 && this.by === 1 && this.pad(this.cp, nx)) { this.dy = 1; this.edge(this.cp); nx = this.wall(); }
+    var ny = this.by + this.dy;
+    if (ny > H - 1) { if (!loseLife()) this.serve(); return; }
+    if (ny < 0) { addScore(10 * info.level); this.pts++; if (this.pts % 3 === 0) lvlUp(); this.serve(); return; }
+    this.bx = nx; this.by = ny;
+  },
+  input: function (a) {
+    if (a === 'left' && this.pp > 0) this.pp--;
+    else if (a === 'right' && this.pp < W - 3) this.pp++;
+  },
+  draw: function () {
+    for (var x = 0; x < 3; x++) { setC(this.pp + x, H - 1, 1); setC(this.cp + x, 0, 1); }
+    setC(this.bx, this.by, 2);
+  }
+};
+
+/* ---------- движок ---------- */
+function schedule() {
+  if (timer) clearTimeout(timer);
+  timer = null;
+  if (over || paused || scr !== 'game') return;
+  timer = setTimeout(step, game.speed());
+}
+function step() {
+  timer = null;
+  if (over || paused || scr !== 'game') return;
+  game.tick();
+  render();
+  schedule();
+}
+function startGame(key) {
+  if (!G[key]) return;
+  gameKey = key; game = G[key]; over = false; paused = false;
+  info.score = 0; info.level = startLevel; info.lives = game.lives || 0; info.hi = getHi(key);
+  game.init();
+  scr = 'game';
+  $('menu').style.display = 'none';
+  $('game').style.display = 'block';
+  $('gname').innerHTML = LETTERS.charAt(indexOf(ORDER, key)) + '. ' + game.name;
+  $('hint').innerHTML = game.hint;
+  $('nextwrap').style.display = game.next ? 'block' : 'none';
+  $('livesrow').style.display = game.lives ? 'block' : 'none';
+  $('rotlbl').innerHTML = game.rot || '';
+  hideOv();
+  lastInfo = '';
+  render();
+  schedule();
+}
+function indexOf(a, v) { for (var i = 0; i < a.length; i++) if (a[i] === v) return i; return -1; }
+function gameOver() {
+  over = true;
+  if (timer) { clearTimeout(timer); timer = null; }
+  if (info.score > info.hi) { info.hi = info.score; setHi(gameKey, info.score); }
+  showOv('Игра окончена<br>Очки: ' + info.score, [['again', 'Ещё раз'], ['menu', 'Меню']]);
+}
+function render() {
+  var i;
+  for (i = 0; i < W * H; i++) grid[i] = 0;
+  game.draw();
+  for (i = 0; i < W * H; i++) if (grid[i] !== shown[i]) { cells[i].className = 'cell c' + grid[i]; shown[i] = grid[i]; }
+  if (game.next) {
+    var m = game.next();
+    for (i = 0; i < 16; i++) nxt[i] = 0;
+    for (var y = 0; y < m.length; y++) for (var x = 0; x < m.length; x++) if (m[y][x]) nxt[y * 4 + x] = 1;
+    for (i = 0; i < 16; i++) if (nxt[i] !== nxtShown[i]) { nxtCells[i].className = 'cell c' + nxt[i]; nxtShown[i] = nxt[i]; }
+  }
+  var s = info.score + '|' + info.hi + '|' + info.level + '|' + info.lives;
+  if (s !== lastInfo) {
+    $('score').innerHTML = info.score;
+    $('hi').innerHTML = Math.max(info.hi, info.score);
+    $('level').innerHTML = info.level;
+    $('lives').innerHTML = info.lives;
+    lastInfo = s;
+  }
+}
+function showOv(html, btns) {
+  var o = $('ov'), h = '<div style="margin:.4em 0;font-weight:bold">' + html + '</div>';
+  for (var i = 0; i < btns.length; i++) h += '<div class="ob" data-a="' + btns[i][0] + '">' + btns[i][1] + '</div>';
+  o.innerHTML = h;
+  o.style.display = 'block';
+}
+function hideOv() { $('ov').style.display = 'none'; }
+function showMenu() {
+  if (timer) { clearTimeout(timer); timer = null; }
+  scr = 'menu';
+  $('game').style.display = 'none';
+  $('menu').style.display = 'block';
+  updMenu();
+}
+function updMenu() {
+  for (var i = 0; i < ORDER.length; i++) { var r = $('rec_' + ORDER[i]); if (r) r.innerHTML = 'рекорд ' + getHi(ORDER[i]); }
+  $('lvl').innerHTML = startLevel;
+}
+function act(a) {
+  if (a === 'lvlm') { if (startLevel > 1) startLevel--; updMenu(); return; }
+  if (a === 'lvlp') { if (startLevel < 9) startLevel++; updMenu(); return; }
+  if (a.indexOf('g_') === 0) { startGame(a.substr(2)); return; }
+  if (scr !== 'game') return;
+  if (a === 'menu') { showMenu(); return; }
+  if (a === 'again') { startGame(gameKey); return; }
+  if (over) { if (a === 'rot') startGame(gameKey); return; }
+  if (a === 'pause') {
+    paused = !paused;
+    if (paused) showOv('Пауза', [['pause', 'Продолжить'], ['menu', 'Меню']]);
+    else { hideOv(); schedule(); }
+    return;
+  }
+  if (paused) return;
+  game.input(a);
+  render();
+}
+
+/* ---------- раскладка экрана ---------- */
+function mkBtn(parent, a, l, t, w, h, cls) {
+  var d = document.createElement('div');
+  d.className = 'btn' + (cls ? ' ' + cls : '');
+  d.setAttribute('data-a', a);
+  d.style.left = l + 'px'; d.style.top = t + 'px'; d.style.width = w + 'px'; d.style.height = h + 'px';
+  parent.appendChild(d);
+  return d;
+}
+function arrow(btn, dir, s) {
+  var a = document.createElement('div'), b = Math.round(s * 0.5), c = Math.round(s * 0.65), st = a.style;
+  a.className = 'arr';
+  a.setAttribute('data-a', btn.getAttribute('data-a'));
+  if (dir === 'up') { st.borderLeft = b + 'px solid transparent'; st.borderRight = b + 'px solid transparent'; st.borderBottom = c + 'px solid #000'; }
+  if (dir === 'down') { st.borderLeft = b + 'px solid transparent'; st.borderRight = b + 'px solid transparent'; st.borderTop = c + 'px solid #000'; }
+  if (dir === 'left') { st.borderTop = b + 'px solid transparent'; st.borderBottom = b + 'px solid transparent'; st.borderRight = c + 'px solid #000'; }
+  if (dir === 'right') { st.borderTop = b + 'px solid transparent'; st.borderBottom = b + 'px solid transparent'; st.borderLeft = c + 'px solid #000'; }
+  var iw = (dir === 'up' || dir === 'down') ? 2 * b : c, ih = (dir === 'up' || dir === 'down') ? c : 2 * b;
+  var bw = parseInt(btn.style.width, 10) - 6, bh = parseInt(btn.style.height, 10) - 6;
+  st.left = Math.round((bw - iw) / 2) + 'px'; st.top = Math.round((bh - ih) / 2) + 'px';
+  btn.appendChild(a);
+}
+function build() {
+  var vw = window.innerWidth || document.documentElement.clientWidth;
+  var vh = window.innerHeight || document.documentElement.clientHeight;
+  var pad = Math.max(6, Math.floor(vw * 0.015));
+  var ctrlH = Math.floor(vh * 0.27);
+  var cs = Math.floor(Math.min((vw * 0.62 - pad * 2) / W, (vh - ctrlH - pad * 3) / H));
+  if (cs < 8) cs = 8;
+  var bw = cs * W, bh = cs * H, i, x, y, d;
+  var fs = Math.max(14, Math.round(Math.min(vw / 26, vh / 40)));
+  document.body.style.fontSize = fs + 'px';
+
+  var board = $('board');
+  board.style.left = pad + 'px'; board.style.top = pad + 'px';
+  board.style.width = bw + 'px'; board.style.height = bh + 'px';
+  board.innerHTML = ''; cells = [];
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+    d = document.createElement('div');
+    d.className = 'cell c0';
+    d.style.left = (x * cs) + 'px'; d.style.top = (y * cs) + 'px';
+    d.style.width = cs + 'px'; d.style.height = cs + 'px';
+    board.appendChild(d); cells.push(d); shown[y * W + x] = -1;
+  }
+
+  var pl = pad * 3 + bw + 6, pw = vw - pl - pad;
+  var panel = $('panel');
+  panel.style.left = pl + 'px'; panel.style.top = pad + 'px'; panel.style.width = pw + 'px';
+  var ncs = Math.min(cs, Math.floor((pw - 8) / 4));
+  var nb = $('nextbox');
+  nb.style.width = (ncs * 4) + 'px'; nb.style.height = (ncs * 4) + 'px';
+  nb.innerHTML = ''; nxtCells = [];
+  for (i = 0; i < 16; i++) {
+    d = document.createElement('div');
+    d.className = 'cell c0';
+    d.style.left = ((i % 4) * ncs) + 'px'; d.style.top = (Math.floor(i / 4) * ncs) + 'px';
+    d.style.width = ncs + 'px'; d.style.height = ncs + 'px';
+    nb.appendChild(d); nxtCells.push(d); nxtShown[i] = -1;
+  }
+
+  var ctrl = $('ctrl');
+  ctrl.innerHTML = '';
+  var top = pad * 2 + bh + 6, avail = vh - top - pad;
+  var b = Math.floor(Math.min(avail / 3, vw / 7.2));
+  var cx = pad * 2;
+  arrow(mkBtn(ctrl, 'up', cx + b, top, b, b), 'up', b * 0.6);
+  arrow(mkBtn(ctrl, 'left', cx, top + b, b, b), 'left', b * 0.6);
+  arrow(mkBtn(ctrl, 'right', cx + 2 * b, top + b, b, b), 'right', b * 0.6);
+  arrow(mkBtn(ctrl, 'down', cx + b, top + 2 * b, b, b), 'down', b * 0.6);
+  var rd = Math.floor(b * 2.1);
+  var rot = mkBtn(ctrl, 'rot', vw - pad * 2 - rd, top + Math.floor((3 * b - rd) / 2), rd, rd, 'round');
+  rot.style.lineHeight = (rd - 6) + 'px';
+  rot.innerHTML = '<span id="rotlbl" data-a="rot"></span>';
+  var sw = Math.floor((vw - pad * 4 - rd - cx - 3 * b - pad * 2)), sx = cx + 3 * b + pad * 2;
+  if (sw > b * 0.9) {
+    var p1 = mkBtn(ctrl, 'pause', sx, top + Math.floor(b * 0.2), sw, Math.floor(b * 0.8));
+    var p2 = mkBtn(ctrl, 'menu', sx, top + Math.floor(b * 2), sw, Math.floor(b * 0.8));
+    p1.innerHTML = 'Пауза'; p2.innerHTML = 'Меню';
+    p1.style.lineHeight = p2.style.lineHeight = (Math.floor(b * 0.8) - 6) + 'px';
+  } else {
+    var mb = mkBtn(panel, 'pause', 0, bh - Math.floor(b * 1.7), pw - 4, Math.floor(b * 0.75));
+    var mb2 = mkBtn(panel, 'menu', 0, bh - Math.floor(b * 0.8), pw - 4, Math.floor(b * 0.75));
+    mb.innerHTML = 'Пауза'; mb2.innerHTML = 'Меню';
+  }
+  if (game) $('rotlbl').innerHTML = game.rot || '';
+
+  var ov = $('ov');
+  ov.style.left = (pad + Math.floor(bw * 0.05)) + 'px'; ov.style.width = Math.floor(bw * 0.9) + 'px';
+  ov.style.top = (pad + Math.floor(bh * 0.3)) + 'px';
+
+  var menu = $('menu'), rh = Math.floor((vh - pad * 2) / 12.6), h = '';
+  h += '<div class="title" style="height:' + Math.floor(rh * 1.3) + 'px;line-height:' + Math.floor(rh * 1.3) + 'px;font-size:' + Math.round(rh * 0.55) + 'px">Кирпичики: 9 игр</div>';
+  for (i = 0; i < ORDER.length; i++) {
+    h += '<div class="mi" data-a="g_' + ORDER[i] + '" style="height:' + (rh - 6) + 'px;line-height:' + (rh - 10) + 'px;font-size:' + Math.round(rh * 0.42) + 'px">' +
+      '<b data-a="g_' + ORDER[i] + '">' + LETTERS.charAt(i) + '</b><span data-a="g_' + ORDER[i] + '">' + G[ORDER[i]].name + '</span>' +
+      '<span class="rec" id="rec_' + ORDER[i] + '" data-a="g_' + ORDER[i] + '"></span></div>';
+  }
+  h += '<div class="lv" style="margin-top:' + Math.floor(rh * 0.2) + 'px;font-size:' + Math.round(rh * 0.42) + 'px;line-height:' + (rh - 10) + 'px">' +
+    '<span class="sb" data-a="lvlm">&minus;</span>Начальный уровень: <b id="lvl">1</b><span class="sb" data-a="lvlp">+</span></div>';
+  menu.innerHTML = '<div style="padding:' + pad + 'px ' + (pad * 2) + 'px">' + h + '</div>';
+  if (scr === 'menu') updMenu();
+  if (game && scr === 'game') render();
+}
+
+/* ---------- ввод ---------- */
+function findA(t) {
+  while (t && t !== document && t.nodeType === 1) {
+    var a = t.getAttribute('data-a');
+    if (a) return a;
+    t = t.parentNode;
+  }
+  return null;
+}
+function press(e, touch) {
+  var a = findA(e.target);
+  if (!a) return;
+  var now = new Date().getTime();
+  if (touch) lastTouch = now; else if (now - lastTouch < 800) return;
+  if (e.preventDefault) e.preventDefault();
+  act(a);
+}
+document.addEventListener('touchstart', function (e) { press(e, true); }, false);
+document.addEventListener('mousedown', function (e) { press(e, false); }, false);
+document.addEventListener('touchmove', function (e) { if (e.preventDefault) e.preventDefault(); }, false);
+document.addEventListener('keydown', function (e) {
+  var k = e.keyCode, m = {37: 'left', 38: 'up', 39: 'right', 40: 'down', 32: 'rot', 80: 'pause', 27: 'menu'};
+  if (m[k]) { if (e.preventDefault) e.preventDefault(); act(m[k]); }
+}, false);
+var rsT = null;
+window.addEventListener('resize', function () { if (rsT) clearTimeout(rsT); rsT = setTimeout(build, 300); }, false);
+
+build();
+showMenu();
+window.KB = {G: G, ORDER: ORDER, start: startGame, act: act, step: step, info: info, grid: grid,
+  isOver: function () { return over; }, stop: function () { if (timer) clearTimeout(timer); timer = null; }};
+</script>
+</body>
+</html>
